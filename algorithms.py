@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import dist, isfinite
+from math import dist, floor, isfinite
 
-MAX_POINTS = 100
-MAX_VERTICES = 200
-MAX_EDGES = 2000
+MAX_POINTS = 1000
+MAX_CLUSTER_POINTS = 10000
+MAX_VERTICES = 100000
+MAX_EDGES = 500000
 
 
 def graph_bridges(edges: list[tuple[str, str]]) -> set[tuple[str, str]]:
     """Bridges of a simple undirected graph; repeated pairs collapse to one edge."""
     if not isinstance(edges, list) or len(edges) > MAX_EDGES:
-        raise ValueError("edges must be a list of at most 2000 pairs")
+        raise ValueError(f"edges must be a list of at most {MAX_EDGES} pairs")
     adjacency: dict[str, set[str]] = {}
     for edge in edges:
         if not isinstance(edge, (tuple, list)) or len(edge) != 2:
@@ -23,27 +24,32 @@ def graph_bridges(edges: list[tuple[str, str]]) -> set[tuple[str, str]]:
         adjacency.setdefault(a, set()).add(b)
         adjacency.setdefault(b, set()).add(a)
     if len(adjacency) > MAX_VERTICES:
-        raise ValueError("at most 200 vertices are supported")
+        raise ValueError(f"at most {MAX_VERTICES} vertices are supported")
     entered: dict[str, int] = {}
     low: dict[str, int] = {}
     bridges: set[tuple[str, str]] = set()
 
-    def visit(vertex: str, parent: str | None) -> None:
-        entered[vertex] = low[vertex] = len(entered)
-        for other in sorted(adjacency[vertex]):
-            if other == parent:
-                continue
-            if other not in entered:
-                visit(other, vertex)
-                low[vertex] = min(low[vertex], low[other])
-                if low[other] > entered[vertex]:
-                    bridges.add(tuple(sorted((vertex, other))))
-            else:
-                low[vertex] = min(low[vertex], entered[other])
-
-    for vertex in sorted(adjacency):
-        if vertex not in entered:
-            visit(vertex, None)
+    # Explicit DFS frames avoid the interpreter's recursion-depth limit.
+    for root in adjacency:
+        if root in entered:
+            continue
+        entered[root] = low[root] = len(entered)
+        stack = [(root, None, iter(adjacency[root]))]
+        while stack:
+            vertex, parent, neighbours = stack[-1]
+            other = next(neighbours, None)
+            if other is None:
+                stack.pop()
+                if parent is not None:
+                    low[parent] = min(low[parent], low[vertex])
+                    if low[vertex] > entered[parent]:
+                        bridges.add((parent, vertex) if parent < vertex else (vertex, parent))
+            elif other != parent:
+                if other in entered:
+                    low[vertex] = min(low[vertex], entered[other])
+                else:
+                    entered[other] = low[other] = len(entered)
+                    stack.append((other, vertex, iter(adjacency[other])))
     return bridges
 
 
@@ -54,9 +60,9 @@ class Point:
     y: float
 
 
-def _points(points: list[Point]) -> None:
-    if not isinstance(points, list) or len(points) > MAX_POINTS:
-        raise ValueError("at most 100 points are supported")
+def _points(points: list[Point], limit: int = MAX_POINTS) -> None:
+    if not isinstance(points, list) or len(points) > limit:
+        raise ValueError(f"at most {limit} points are supported")
     seen = set()
     for p in points:
         if not isinstance(p, Point) or not isinstance(p.ref, str) or not 1 <= len(p.ref) <= 64 or p.ref in seen:
@@ -77,11 +83,27 @@ def _distance(a: Point, b: Point) -> float:
 
 def density_clusters(points: list[Point], eps: float, min_samples: int) -> list[list[str]]:
     """DBSCAN clusters in a Euclidean plane. Noise is omitted, self counts."""
-    _points(points)
+    _points(points, MAX_CLUSTER_POINTS)
     _number(eps, "eps", positive=True)
     if type(min_samples) is not int or min_samples < 1:
         raise ValueError("min_samples must be a positive integer")
-    neighbours = [[j for j, q in enumerate(points) if _distance(p, q) <= eps] for p in points]
+    if min_samples > len(points):
+        return []
+    # Cell width >= eps; an extra cell guards floating-point boundary rounding.
+    # A minimum width prevents overflow for tiny eps and bounded coordinates.
+    cell_width = max(eps, 1e-9)
+    cells: dict[tuple[int, int], list[int]] = {}
+    for i, point in enumerate(points):
+        key = (floor(point.x / cell_width), floor(point.y / cell_width))
+        cells.setdefault(key, []).append(i)
+
+    def nearby(index: int) -> list[int]:
+        p = points[index]
+        x, y = floor(p.x / cell_width), floor(p.y / cell_width)
+        return [j for dx in (-2, -1, 0, 1, 2) for dy in (-2, -1, 0, 1, 2)
+                for j in cells.get((x + dx, y + dy), ())
+                if _distance(p, points[j]) <= eps]
+
     visited: set[int] = set()
     assigned: set[int] = set()
     clusters = []
@@ -89,23 +111,25 @@ def density_clusters(points: list[Point], eps: float, min_samples: int) -> list[
         if i in visited:
             continue
         visited.add(i)
-        if len(neighbours[i]) < min_samples:
+        neighbours = nearby(i)
+        if len(neighbours) < min_samples:
             continue
         group = []
-        pending = [i]
-        queued = {i}
+        pending = list(neighbours)
+        queued = set(neighbours)
         while pending:
             current = pending.pop()
+            if current not in visited:
+                visited.add(current)
+                neighbours = nearby(current)
+                if len(neighbours) >= min_samples:
+                    for other in neighbours:
+                        if other not in queued:
+                            queued.add(other)
+                            pending.append(other)
             if current not in assigned:
                 assigned.add(current)
                 group.append(points[current].ref)
-            if current not in visited:
-                visited.add(current)
-            if len(neighbours[current]) >= min_samples:
-                for other in neighbours[current]:
-                    if other not in assigned and other not in queued:
-                        queued.add(other)
-                        pending.append(other)
         clusters.append(sorted(group))
     return clusters
 
@@ -128,7 +152,7 @@ class Route:
 def plan_route(points: list[Point], start: Point, *, budget_min: float = 60,
                speed_kmh: float = 5, stop_min: float = 3,
                return_to_start: bool = True) -> Route:
-    """Nearest neighbour, up to ten 2-opt passes, then trim the tail to budget."""
+    """Nearest neighbour, up to ten best-improvement 2-opt moves, then trim."""
     _points(points)
     _points([start])
     if start.ref in {p.ref for p in points} or type(return_to_start) is not bool:
@@ -146,19 +170,36 @@ def plan_route(points: list[Point], start: Point, *, budget_min: float = 60,
         current = chosen
     length = route_distance(ordered, start, return_to_start)
     for _ in range(10):
-        improved = False
+        best_delta = -1e-9
+        best_move = None
         for i in range(len(ordered) - 1):
+            before = start if i == 0 else ordered[i - 1]
+            first = ordered[i]
             for j in range(i + 1, len(ordered)):
-                candidate = ordered[:i] + ordered[i:j + 1][::-1] + ordered[j + 1:]
-                candidate_length = route_distance(candidate, start, return_to_start)
-                if candidate_length < length - 1e-9:
-                    ordered, length, improved = candidate, candidate_length, True
-        if not improved:
+                last = ordered[j]
+                after = ordered[j + 1] if j + 1 < len(ordered) else (start if return_to_start else None)
+                # Euclidean distances are symmetric; internal reversed edges cancel.
+                delta = _distance(before, last) - _distance(before, first)
+                if after is not None:
+                    delta += _distance(first, after) - _distance(last, after)
+                if delta < best_delta:
+                    best_delta, best_move = delta, (i, j)
+        if best_move is None:
             break
+        i, j = best_move
+        ordered[i:j + 1] = reversed(ordered[i:j + 1])
+        length = route_distance(ordered, start, return_to_start)
     omitted = []
     while ordered and length / speed_kmh * 60 + len(ordered) * stop_min > budget_min:
-        omitted.append(ordered.pop().ref)
-        length = route_distance(ordered, start, return_to_start)
+        last = ordered.pop()
+        previous = ordered[-1] if ordered else start
+        length -= _distance(previous, last)
+        if return_to_start:
+            length += _distance(previous, start) - _distance(last, start)
+        length = max(0.0, length)
+        omitted.append(last.ref)
+    # Recompute once so the reported duration uses the actual retained route.
+    length = route_distance(ordered, start, return_to_start)
     return Route(tuple(p.ref for p in ordered), length,
                  length / speed_kmh * 60 + len(ordered) * stop_min, tuple(omitted))
 

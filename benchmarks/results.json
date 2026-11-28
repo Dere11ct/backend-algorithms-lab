@@ -1,0 +1,64 @@
+{
+  "python": "3.12.14",
+  "machine": "arm64",
+  "baseline_ref": "0c29143557ed65c0661f07b965acb246c2553ef1",
+  "repetitions": 5,
+  "results": {
+    "dbscan_sparse_1000": {
+      "before": {
+        "median_ms": 132.971,
+        "min_ms": 126.041,
+        "max_ms": 154.27,
+        "peak_kib": 170.0
+      },
+      "after": {
+        "median_ms": 3.434,
+        "min_ms": 3.203,
+        "max_ms": 3.867,
+        "peak_kib": 193.2
+      }
+    },
+    "dbscan_dense_1000": {
+      "before": {
+        "median_ms": 142.143,
+        "min_ms": 138.749,
+        "max_ms": 143.893,
+        "peak_kib": 29085.0
+      },
+      "after": {
+        "median_ms": 117.692,
+        "min_ms": 117.642,
+        "max_ms": 120.076,
+        "peak_kib": 155.3
+      }
+    },
+    "2opt_100_equal_policy": {
+      "before": {
+        "median_ms": 805.88,
+        "min_ms": 777.725,
+        "max_ms": 1268.478,
+        "peak_kib": 10.3
+      },
+      "after": {
+        "median_ms": 47.295,
+        "min_ms": 46.834,
+        "max_ms": 54.036,
+        "peak_kib": 10.3
+      }
+    },
+    "bridges_chain_180": {
+      "before": {
+        "median_ms": 0.465,
+        "min_ms": 0.3,
+        "max_ms": 0.496,
+        "peak_kib": 81.4
+      },
+      "after": {
+        "median_ms": 0.297,
+        "min_ms": 0.28,
+        "max_ms": 0.45,
+        "peak_kib": 75.7
+      }
+    }
+  }
+}
